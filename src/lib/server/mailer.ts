@@ -6,10 +6,11 @@ interface SendReportEmailParams {
   to: string | string[];
   storeName?: string;
   periode: string;
-  summary: DailySummary;
+  reportTitle?: string;
   excelBuffer?: Buffer;
   pdfBuffer?: Buffer;
   jsonBuffer?: Buffer;
+  summary: DailySummary;
 }
 
 export function getMailerTransporter() {
@@ -57,6 +58,7 @@ export async function sendDailyReportEmail({
   to,
   storeName = 'Toko Berkah Utama',
   periode,
+  reportTitle = 'Laporan Harian',
   summary,
   excelBuffer,
   pdfBuffer,
@@ -74,18 +76,18 @@ export async function sendDailyReportEmail({
   const fromAddress = process.env.EMAIL_FROM || process.env.EMAIL_USER || 'no-reply@keuangan-toko.com';
 
   const attachments: { filename: string; content: Buffer }[] = [];
-  const safeDate = periode.replace(/[\/\s:]/g, '_');
+  const safeDate = periode.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
 
   if (excelBuffer) {
     attachments.push({
-      filename: `Laporan_Harian_${safeDate}.xlsx`,
+      filename: `Laporan_${safeDate}.xlsx`,
       content: excelBuffer,
     });
   }
 
   if (pdfBuffer) {
     attachments.push({
-      filename: `Laporan_Harian_${safeDate}.pdf`,
+      filename: `Laporan_${safeDate}.pdf`,
       content: pdfBuffer,
     });
   }
@@ -124,11 +126,11 @@ export async function sendDailyReportEmail({
       <div class="card">
         <div class="header">
           <h1>${storeName.toUpperCase()}</h1>
-          <p>Laporan Rekapitulasi Keuangan & Stok Harian</p>
+          <p>${reportTitle} — Keuangan &amp; Stok Toko</p>
         </div>
         <div class="content">
           <p style="font-size: 14px; margin-top: 0;">Halo,</p>
-          <p style="font-size: 14px; color: #475569;">Berikut adalah rekapitulasi transaksi keuangan dan inventaris toko Anda untuk tanggal <strong>${periode}</strong>:</p>
+          <p style="font-size: 14px; color: #475569;">Berikut adalah rekapitulasi transaksi keuangan, inventaris toko, serta cadangan lengkap database Anda untuk periode <strong>${periode}</strong>:</p>
           
           <div class="summary-box">
             <div class="summary-row">
@@ -154,9 +156,10 @@ export async function sendDailyReportEmail({
           </div>
 
           <div class="attachments-info">
-            📎 <strong>Lampiran Laporan Telah Disertakan:</strong><br/>
-            1. <strong>Laporan_Harian.pdf</strong> (Format cetak siap cetak dokumen resmi A4)<br/>
-            2. <strong>Laporan_Harian.xlsx</strong> (File Excel berisi 2 sheet: Buku Kas Transaksi & Stok Inventaris)
+            📎 <strong>Lampiran Laporan &amp; Backup Telah Disertakan:</strong><br/>
+            1. <strong>Laporan.pdf</strong> (Format cetak dokumen resmi A4)<br/>
+            2. <strong>Laporan.xlsx</strong> (File Excel berisi 2 sheet: Buku Kas Transaksi &amp; Stok Inventaris)<br/>
+            3. <strong>Backup_Lengkap.json</strong> (Cadangan penuh seluruh data produk &amp; transaksi yang bisa diimpor ulang)
           </div>
 
           <p style="font-size: 12px; color: #64748b; margin-top: 20px; line-height: 1.5;">
@@ -174,7 +177,7 @@ export async function sendDailyReportEmail({
   const info = await transporter.sendMail({
     from: `"${storeName}" <${fromAddress}>`,
     to: recipients,
-    subject: `📊 [Laporan Harian] ${storeName} - ${periode}`,
+    subject: `📊 [${reportTitle}] ${storeName} - ${periode}`,
     html: htmlContent,
     attachments,
   });

@@ -47,6 +47,20 @@ function emitSyncStatus(detail: SyncStatusDetail) {
   window.dispatchEvent(new CustomEvent(SYNC_STATUS_EVENT, { detail }));
 }
 
+async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function mapDbProduct(p: any): Product {
   return {
     id: String(p.id),
@@ -122,12 +136,19 @@ export function useStoreData() {
   const supabaseRef = useRef(createClient());
   const supabase = supabaseRef.current;
   const isConfigured = isSupabaseConfigured();
+  const lastSyncedAtRef = useRef<string | null>(null);
+  const inFlightFetchRef = useRef<Promise<void> | null>(null);
+  const pendingFetchRef = useRef(false);
 
-  const updateSync = useCallback((status: SyncStatus, error: string | null, syncedAt: string | null = null) => {
+  const updateSync = useCallback((status: SyncStatus, error: string | null, syncedAt?: string | null) => {
+    const effectiveSyncedAt = syncedAt !== undefined ? syncedAt : lastSyncedAtRef.current;
     setSyncStatus(status);
     setSyncError(error);
-    if (syncedAt) setLastSyncedAt(syncedAt);
-    emitSyncStatus({ status, error, lastSyncedAt: syncedAt });
+    if (effectiveSyncedAt) {
+      lastSyncedAtRef.current = effectiveSyncedAt;
+      setLastSyncedAt(effectiveSyncedAt);
+    }
+    emitSyncStatus({ status, error, lastSyncedAt: effectiveSyncedAt });
   }, []);
 
   const fetchAllRows = useCallback(
@@ -157,7 +178,7 @@ export function useStoreData() {
     [supabase]
   );
 
-  const fetchFromSupabase = useCallback(async () => {
+  const runFetch = useCallback(async () => {
     if (!isConfigured) {
       updateSync(
         'error',
@@ -167,10 +188,14 @@ export function useStoreData() {
       return;
     }
 
-    updateSync('syncing', null, lastSyncedAt);
+    updateSync('syncing', null);
 
     try {
-      const { data: userData, error: userErr } = await supabase.auth.getUser();
+      const { data: userData, error: userErr } = await withTimeout(
+        supabase.auth.getUser(),
+        15000,
+        'Koneksi ke server autentikasi Supabase timeout. Periksa koneksi internet atau status project Supabase Anda.'
+      );
       if (userErr || !userData?.user) {
         updateSync('error', 'Sesi login tidak valid atau kedaluwarsa. Silakan login ulang.');
         setReady(true);
@@ -194,10 +219,14 @@ export function useStoreData() {
         setTransactions(cachedTrans);
       }
 
-      const [dbProducts, dbTransactions] = await Promise.all([
-        fetchAllRows('products', uid, 'created_at'),
-        fetchAllRows('transactions', uid, 'date'),
-      ]);
+      const [dbProducts, dbTransactions] = await withTimeout(
+        Promise.all([
+          fetchAllRows('products', uid, 'created_at'),
+          fetchAllRows('transactions', uid, 'date'),
+        ]),
+        15000,
+        'Koneksi ke database Supabase timeout. Silakan coba muat ulang halaman.'
+      );
 
       const mappedProds = dbProducts.map(mapDbProduct);
       const mappedTrans = dbTransactions.map(mapDbTransaction);
@@ -215,7 +244,28 @@ export function useStoreData() {
       updateSync('error', `Gagal sinkronisasi database: ${msg}`);
       setReady(true);
     }
-  }, [isConfigured, supabase, fetchAllRows, updateSync, lastSyncedAt]);
+  }, [isConfigured, supabase, fetchAllRows, updateSync]);
+
+  const fetchFromSupabase = useCallback(async () => {
+    if (inFlightFetchRef.current) {
+      pendingFetchRef.current = true;
+      return inFlightFetchRef.current;
+    }
+
+    const promise = (async () => {
+      try {
+        do {
+          pendingFetchRef.current = false;
+          await runFetch();
+        } while (pendingFetchRef.current);
+      } finally {
+        inFlightFetchRef.current = null;
+      }
+    })();
+
+    inFlightFetchRef.current = promise;
+    return promise;
+  }, [runFetch]);
 
   useEffect(() => {
     fetchFromSupabase();
@@ -270,7 +320,7 @@ export function useStoreData() {
     const auth = await requireAuthUser();
     if (!auth.uid) return { ok: false, error: auth.error };
 
-    updateSync('syncing', null, lastSyncedAt);
+    updateSync('syncing', null);
     const payload = cleanProductPayload(product, auth.uid);
 
     const { error } = await supabase.from('products').insert(payload);
@@ -290,7 +340,7 @@ export function useStoreData() {
     const auth = await requireAuthUser();
     if (!auth.uid) return { ok: false, error: auth.error };
 
-    updateSync('syncing', null, lastSyncedAt);
+    updateSync('syncing', null);
     const { error } = await supabase
       .from('products')
       .delete()
@@ -313,7 +363,7 @@ export function useStoreData() {
     const auth = await requireAuthUser();
     if (!auth.uid) return { ok: false, error: auth.error };
 
-    updateSync('syncing', null, lastSyncedAt);
+    updateSync('syncing', null);
     const payload = cleanTransactionPayload(transaction, auth.uid);
 
     const { error } = await supabase.from('transactions').insert(payload);
@@ -333,7 +383,7 @@ export function useStoreData() {
     const auth = await requireAuthUser();
     if (!auth.uid) return { ok: false, error: auth.error };
 
-    updateSync('syncing', null, lastSyncedAt);
+    updateSync('syncing', null);
     const { error } = await supabase
       .from('transactions')
       .delete()
@@ -368,7 +418,7 @@ export function useStoreData() {
       return { ok: false, error: `Stok tidak mencukupi! Sisa stok: ${product.stock}` };
     }
 
-    updateSync('syncing', null, lastSyncedAt);
+    updateSync('syncing', null);
 
     const itemDetail = `${product.name} (${qty} ${product.unit})`;
     const cleanNotes = notes.trim();
@@ -431,7 +481,7 @@ export function useStoreData() {
     const auth = await requireAuthUser();
     if (!auth.uid) return { ok: false, error: auth.error };
 
-    updateSync('syncing', null, lastSyncedAt);
+    updateSync('syncing', null);
 
     try {
       if (Array.isArray(backup.products) && backup.products.length > 0) {

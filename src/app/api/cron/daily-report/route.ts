@@ -9,6 +9,31 @@ import { INITIAL_BALANCE } from '@/lib/utils/store-summary';
 import { Product, Transaction } from '@/types';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
+
+interface BackupTarget {
+  userId?: string;
+  storeName: string;
+  emails: string[];
+}
+
+async function fetchAllAuthUsers(supabase: any) {
+  const users: any[] = [];
+  let page = 1;
+  const perPage = 1000;
+
+  while (true) {
+    const { data, error } = await supabase.auth.admin.listUsers({ page, perPage });
+    if (error) throw error;
+    const batch = data?.users || [];
+    if (batch.length === 0) break;
+    users.push(...batch);
+    if (batch.length < perPage) break;
+    page += 1;
+  }
+
+  return users;
+}
 
 async function fetchAllRows(supabase: any, table: 'products' | 'transactions', userId?: string) {
   const pageSize = 1000;
@@ -72,9 +97,10 @@ export async function POST(request: Request) {
 
 async function handleDailyReport(request: Request) {
   try {
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const supabaseKey =
-      process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
+    const supabaseKey = serviceRoleKey || anonKey;
 
     if (!supabaseUrl || !supabaseKey) {
       return NextResponse.json(
@@ -84,49 +110,123 @@ async function handleDailyReport(request: Request) {
     }
 
     // Verifikasi akses: boleh lewat CRON_SECRET atau user login aktif
-    const cronSecret = process.env.CRON_SECRET;
+    const cronSecret = process.env.CRON_SECRET?.trim();
     const authHeader = request.headers.get('authorization');
     const isCronAuthorized = Boolean(cronSecret && authHeader === `Bearer ${cronSecret}`);
 
-    let sessionUserId: string | null = null;
+    let sessionUser: { id: string; email?: string; storeName?: string } | null = null;
+    let sessionClient: ReturnType<typeof createServerSessionClient> | null = null;
+
     if (!isCronAuthorized) {
-      const sessionClient = createServerSessionClient();
+      sessionClient = createServerSessionClient();
       const { data: userData } = await sessionClient.auth.getUser();
       if (userData?.user) {
-        sessionUserId = userData.user.id;
+        sessionUser = {
+          id: userData.user.id,
+          email: userData.user.email,
+          storeName: userData.user.user_metadata?.store_name,
+        };
       } else if (cronSecret) {
         return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
       }
     }
 
-    const supabase = createAdminClient(supabaseUrl, supabaseKey);
+    if (!serviceRoleKey && !sessionUser) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'SUPABASE_SERVICE_ROLE_KEY belum disetel di Environment Variables Vercel. Diperlukan agar Cron otomatis dapat membaca seluruh email terdaftar dan data toko melewati RLS.',
+        },
+        { status: 500 }
+      );
+    }
+
+    const supabase = serviceRoleKey
+      ? createAdminClient(supabaseUrl, serviceRoleKey)
+      : sessionClient || createAdminClient(supabaseUrl, supabaseKey);
 
     let profilesQuery = supabase.from('profiles').select('id, email, store_name, full_name');
-    if (sessionUserId) {
-      profilesQuery = profilesQuery.eq('id', sessionUserId);
+    if (sessionUser) {
+      profilesQuery = profilesQuery.eq('id', sessionUser.id);
     }
-    const { data: profiles } = await profilesQuery;
+    const { data: profiles, error: profilesErr } = await profilesQuery;
+    if (profilesErr) {
+      console.warn('Gagal membaca tabel profiles:', profilesErr.message);
+    }
+
+    const { searchParams } = new URL(request.url);
+    const periodParam = searchParams.get('period');
+    const isThreeDayPeriod = periodParam === '3d';
 
     const now = new Date();
     const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(now);
-    const periodeIndo = formatDateIndonesian(now);
+    const [year, month, day] = todayStr.split('-').map(Number);
+    const todayUtcMs = Date.UTC(year, month - 1, day);
+    const shiftDate = (daysDelta: number) =>
+      new Date(todayUtcMs + daysDelta * 86400000).toISOString().slice(0, 10);
+
+    const startStr = isThreeDayPeriod ? shiftDate(-3) : todayStr;
+    const yesterdayStr = shiftDate(-1);
+    const periodeIndo = isThreeDayPeriod
+      ? `${formatDateIndonesian(startStr)} s/d ${formatDateIndonesian(yesterdayStr)}`
+      : formatDateIndonesian(now);
+    const reportTitle = isThreeDayPeriod ? 'Backup Otomatis 3 Harian' : 'Laporan & Backup Harian';
 
     const extraRecipients = process.env.REPORT_RECIPIENT_EMAIL
       ? process.env.REPORT_RECIPIENT_EMAIL.split(',').map((e) => e.toLowerCase().trim()).filter(Boolean)
       : [];
 
-    const targets =
-      profiles && profiles.length > 0
-        ? profiles.map((p: any) => ({
-            userId: p.id as string,
-            storeName: p.store_name || 'Toko Utama',
-            emails: Array.from(
-              new Set([p.email, ...extraRecipients].filter(Boolean).map((e) => e.toLowerCase().trim()))
-            ),
-          }))
-        : extraRecipients.length > 0
-        ? [{ userId: sessionUserId || undefined, storeName: 'Toko Utama', emails: extraRecipients }]
-        : [];
+    const targetMap = new Map<string, { userId: string; storeName: string; emails: Set<string> }>();
+
+    const upsertTarget = (uid: string, email?: string | null, storeName?: string | null) => {
+      if (!uid) return;
+      const existing = targetMap.get(uid) || {
+        userId: uid,
+        storeName: storeName?.trim() || 'Toko Utama',
+        emails: new Set<string>(extraRecipients),
+      };
+      if (storeName?.trim()) {
+        existing.storeName = storeName.trim();
+      }
+      if (email?.trim()) {
+        existing.emails.add(email.toLowerCase().trim());
+      }
+      targetMap.set(uid, existing);
+    };
+
+    if (profiles && profiles.length > 0) {
+      for (const p of profiles as any[]) {
+        upsertTarget(String(p.id), p.email, p.store_name);
+      }
+    }
+
+    // Jika berjalan sebagai Cron admin, gabungkan juga user dari auth.users agar akun tanpa baris profiles tetap menerima backup
+    if (!sessionUser && serviceRoleKey) {
+      try {
+        const authUsers = await fetchAllAuthUsers(supabase);
+        for (const u of authUsers) {
+          upsertTarget(String(u.id), u.email, u.user_metadata?.store_name);
+        }
+      } catch (authListErr: any) {
+        console.warn('Gagal membaca daftar auth.users:', authListErr?.message);
+      }
+    }
+
+    // Fallback untuk trigger manual oleh user yang belum punya baris di tabel profiles
+    if (sessionUser) {
+      upsertTarget(sessionUser.id, sessionUser.email, sessionUser.storeName);
+    }
+
+    let targets: BackupTarget[] = Array.from(targetMap.values()).map((t) => ({
+      userId: t.userId,
+      storeName: t.storeName,
+      emails: Array.from(t.emails),
+    }));
+
+    if (targets.length === 0 && extraRecipients.length > 0) {
+      targets = [{ userId: sessionUser?.id, storeName: 'Toko Utama', emails: extraRecipients }];
+    }
 
     if (targets.length === 0 || targets.every((t) => t.emails.length === 0)) {
       return NextResponse.json(
@@ -140,87 +240,111 @@ async function handleDailyReport(request: Request) {
     }
 
     const results: string[] = [];
+    const failed: { emails: string[]; error: string }[] = [];
 
     for (const target of targets) {
       if (target.emails.length === 0) continue;
 
-      const [dbProducts, dbTransactions] = await Promise.all([
-        fetchAllRows(supabase, 'products', target.userId),
-        fetchAllRows(supabase, 'transactions', target.userId),
-      ]);
+      try {
+        const [dbProducts, dbTransactions] = await Promise.all([
+          fetchAllRows(supabase, 'products', target.userId),
+          fetchAllRows(supabase, 'transactions', target.userId),
+        ]);
 
-      const products = dbProducts.map(mapProduct);
-      const allTransactions = dbTransactions.map(mapTransaction);
-      const todayTransactions = allTransactions.filter((t) => t.date === todayStr);
+        const products = dbProducts.map(mapProduct);
+        const allTransactions = dbTransactions.map(mapTransaction);
+        const periodTransactions = allTransactions.filter((t) => t.date >= startStr);
 
-      const openingBalance = allTransactions
-        .filter((t) => t.date < todayStr)
-        .reduce((sum, t) => sum + (t.type === 'pemasukan' ? t.amount : -t.amount), INITIAL_BALANCE);
+        const openingBalance = allTransactions
+          .filter((t) => t.date < startStr)
+          .reduce((sum, t) => sum + (t.type === 'pemasukan' ? t.amount : -t.amount), INITIAL_BALANCE);
 
-      const totalIncome = todayTransactions
-        .filter((t) => t.type === 'pemasukan')
-        .reduce((sum, t) => sum + t.amount, 0);
+        const totalIncome = periodTransactions
+          .filter((t) => t.type === 'pemasukan')
+          .reduce((sum, t) => sum + t.amount, 0);
 
-      const totalExpense = todayTransactions
-        .filter((t) => t.type === 'pengeluaran')
-        .reduce((sum, t) => sum + t.amount, 0);
+        const totalExpense = periodTransactions
+          .filter((t) => t.type === 'pengeluaran')
+          .reduce((sum, t) => sum + t.amount, 0);
 
-      const summary = {
-        openingBalance,
-        totalIncome,
-        totalExpense,
-        closingBalance: openingBalance + totalIncome - totalExpense,
-      };
+        const summary = {
+          openingBalance,
+          totalIncome,
+          totalExpense,
+          closingBalance: openingBalance + totalIncome - totalExpense,
+        };
 
-      const workbook = await createFinancialWorkbook({
-        transactions: todayTransactions.length > 0 ? todayTransactions : allTransactions,
-        products,
-        summary,
-        storeName: target.storeName,
-        periode: periodeIndo,
-      });
-      const excelBuffer = Buffer.from(await workbook.xlsx.writeBuffer());
+        const workbook = await createFinancialWorkbook({
+          transactions: periodTransactions.length > 0 ? periodTransactions : allTransactions,
+          products,
+          summary,
+          storeName: target.storeName,
+          periode: periodeIndo,
+        });
+        const excelBuffer = Buffer.from(await workbook.xlsx.writeBuffer());
 
-      const pdfDoc = createFinancialPDFDoc({
-        transactions: todayTransactions.length > 0 ? todayTransactions : allTransactions,
-        summary,
-        storeName: target.storeName,
-        periode: periodeIndo,
-      });
-      const pdfBuffer = Buffer.from(pdfDoc.output('arraybuffer'));
+        const pdfDoc = createFinancialPDFDoc({
+          transactions: periodTransactions.length > 0 ? periodTransactions : allTransactions,
+          summary,
+          storeName: target.storeName,
+          periode: periodeIndo,
+        });
+        const pdfBuffer = Buffer.from(pdfDoc.output('arraybuffer'));
 
-      const jsonBackupPayload = {
-        exportedAt: now.toISOString(),
-        storeName: target.storeName,
-        products,
-        transactions: allTransactions,
-      };
-      const jsonBuffer = Buffer.from(JSON.stringify(jsonBackupPayload, null, 2), 'utf-8');
+        const jsonBackupPayload = {
+          version: 1,
+          exportedAt: now.toISOString(),
+          storeName: target.storeName,
+          products,
+          transactions: allTransactions,
+        };
+        const jsonBuffer = Buffer.from(JSON.stringify(jsonBackupPayload, null, 2), 'utf-8');
 
-      await sendDailyReportEmail({
-        to: target.emails,
-        storeName: target.storeName,
-        periode: periodeIndo,
-        summary,
-        excelBuffer,
-        pdfBuffer,
-        jsonBuffer,
-      });
+        await sendDailyReportEmail({
+          to: target.emails,
+          storeName: target.storeName,
+          periode: periodeIndo,
+          reportTitle,
+          summary,
+          excelBuffer,
+          pdfBuffer,
+          jsonBuffer,
+        });
 
-      results.push(...target.emails);
+        results.push(...target.emails);
+      } catch (targetErr: any) {
+        console.error(`Gagal mengirim backup ke ${target.emails.join(', ')}:`, targetErr);
+        failed.push({
+          emails: target.emails,
+          error: targetErr?.message || 'Gagal mengirim email',
+        });
+      }
+    }
+
+    const uniqueSent = Array.from(new Set(results));
+    if (uniqueSent.length === 0 && failed.length > 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: failed[0].error,
+          failed,
+        },
+        { status: 500 }
+      );
     }
 
     return NextResponse.json({
       success: true,
-      message: `Laporan & backup JSON berhasil dikirim ke: ${Array.from(new Set(results)).join(', ')}`,
-      recipients: Array.from(new Set(results)),
+      message: `Laporan & backup JSON berhasil dikirim ke: ${uniqueSent.join(', ')}`,
+      recipients: uniqueSent,
+      failed: failed.length > 0 ? failed : undefined,
     });
   } catch (error: any) {
-    console.error('Error saat membuat/mengirim laporan harian:', error);
+    console.error('Error saat membuat/mengirim laporan & backup:', error);
     return NextResponse.json(
       {
         success: false,
-        error: error.message || 'Terjadi kesalahan saat memproses laporan harian.',
+        error: error.message || 'Terjadi kesalahan saat memproses laporan & backup.',
       },
       { status: 500 }
     );

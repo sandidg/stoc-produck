@@ -1,8 +1,8 @@
 {
   "crons": [
     {
-      "path": "/api/cron/daily-report",
-      "schedule": "0 14 * * *"
+      "path": "/api/cron/daily-report?period=3d",
+      "schedule": "0 17 */3 * *"
     }
   ]
 }

@@ -341,7 +341,7 @@ export default function LaporanPage() {
           <div>
             <h3 className="font-bold text-slate-800 text-sm">Backup &amp; Pemulihan Data Lengkap (JSON)</h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Unduh cadangan seluruh produk ({products.length}) &amp; transaksi ({transactions.length}), atau pulihkan dari file backup JSON.
+              Unduh cadangan seluruh produk ({products.length}) &amp; transaksi ({transactions.length}), atau pulihkan dari file backup JSON. Backup otomatis juga dijadwalkan setiap 3 hari pukul 00.00 WIB ke email terdaftar.
             </p>
           </div>
         </div>
