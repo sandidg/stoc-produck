@@ -17,6 +17,9 @@
 .env*.local
 .env
 
+# sensitive database dumps
+/backup/
+
 # misc
 .DS_Store
 *.pem

@@ -7,7 +7,7 @@ import { useStoreData } from '@/lib/use-store-data';
 import { dailySummary, monthlyChart, localDate } from '@/lib/utils/store-summary';
 
 export default function DashboardPage() {
-  const { products, transactions, ready } = useStoreData();
+  const { products, transactions, ready, storeName } = useStoreData();
   const today = localDate();
   const summary = dailySummary(transactions, today);
   const chartData = monthlyChart(transactions, today);
@@ -26,7 +26,7 @@ export default function DashboardPage() {
           transactions={transactions.filter((t) => t.date === today)}
           products={products}
           summary={summary}
-          storeName="Toko Berkah Utama"
+          storeName={storeName}
         />
       </div>
 

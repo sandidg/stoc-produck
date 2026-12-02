@@ -1,7 +1,7 @@
 'use client';
 
-import { useState } from 'react';
-import { Calendar as CalendarIcon, TrendingUp, TrendingDown, DollarSign, FileSpreadsheet, FileText, Filter, Mail, Loader2, CheckCircle2 } from 'lucide-react';
+import { useState, useRef, useEffect } from 'react';
+import { Calendar as CalendarIcon, TrendingUp, TrendingDown, DollarSign, FileSpreadsheet, FileText, Mail, Loader2, CheckCircle2, Download, Upload, Database } from 'lucide-react';
 import { formatRupiah } from '@/lib/utils/currency';
 import { formatDateIndonesian } from '@/lib/utils/date';
 import { exportFinancialReportToExcel } from '@/lib/utils/excel-exporter';
@@ -13,11 +13,32 @@ import { useStoreData } from '@/lib/use-store-data';
 import { localDate, INITIAL_BALANCE } from '@/lib/utils/store-summary';
 
 export default function LaporanPage() {
-  const { products, transactions, ready } = useStoreData();
+  const { products, transactions, ready, storeName, importBackupData } = useStoreData();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [periodType, setPeriodType] = useState<'harian' | 'bulanan' | 'tahunan'>('bulanan');
   const [selectedDate, setSelectedDate] = useState(localDate());
   const [selectedMonth, setSelectedMonth] = useState(localDate().slice(0, 7));
   const [selectedYear, setSelectedYear] = useState(localDate().slice(0, 4));
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [hasLegacyLocal, setHasLegacyLocal] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const legacyTrans = localStorage.getItem('cashbookTransactions');
+      const legacyProds = localStorage.getItem('inventoryProducts');
+      const parsedTrans = legacyTrans ? JSON.parse(legacyTrans) : [];
+      const parsedProds = legacyProds ? JSON.parse(legacyProds) : [];
+      if (
+        (Array.isArray(parsedTrans) && parsedTrans.length > 0) ||
+        (Array.isArray(parsedProds) && parsedProds.length > 0)
+      ) {
+        setHasLegacyLocal(true);
+      }
+    } catch {
+      // Abaikan
+    }
+  }, []);
 
   // Filter transaksi berdasarkan periode
   const filteredTransactions = transactions.filter((t) => {
@@ -70,7 +91,7 @@ export default function LaporanPage() {
         totalExpense,
         closingBalance: openingBalance + totalIncome - totalExpense,
       },
-      storeName: 'Toko Berkah Utama',
+      storeName,
       periode: getPeriodeString(),
       filename: `Laporan_${periodType.toUpperCase()}_${new Date().toISOString().slice(0, 10)}.xlsx`,
     });
@@ -78,7 +99,7 @@ export default function LaporanPage() {
 
   const handleExportPDF = () => {
     exportFinancialReportToPDF({
-      storeName: 'Toko Berkah Utama',
+      storeName,
       periode: getPeriodeString(),
       summary: {
         openingBalance,
@@ -89,6 +110,78 @@ export default function LaporanPage() {
       transactions: filteredTransactions,
       filename: `Laporan_${periodType.toUpperCase()}_${new Date().toISOString().slice(0, 10)}.pdf`,
     });
+  };
+
+  const handleDownloadJsonBackup = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      storeName,
+      products,
+      transactions,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Backup_Keuangan_${localDate()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportJsonBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setBackupBusy(true);
+    setEmailAlert(null);
+
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await importBackupData({
+        products: Array.isArray(parsed.products) ? parsed.products : [],
+        transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+      });
+      if (res.ok) {
+        setEmailAlert({
+          type: 'success',
+          message: `Backup berhasil dipulihkan (${parsed.products?.length || 0} barang, ${parsed.transactions?.length || 0} transaksi)!`,
+        });
+      } else {
+        setEmailAlert({ type: 'error', message: res.error || 'Gagal memulihkan backup.' });
+      }
+    } catch (err: any) {
+      setEmailAlert({ type: 'error', message: `File backup tidak valid: ${err?.message || 'Error'}` });
+    } finally {
+      setBackupBusy(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setTimeout(() => setEmailAlert(null), 6000);
+    }
+  };
+
+  const handleMigrateLegacyLocal = async () => {
+    setBackupBusy(true);
+    setEmailAlert(null);
+    try {
+      const legacyProds = JSON.parse(localStorage.getItem('inventoryProducts') || '[]');
+      const legacyTrans = JSON.parse(localStorage.getItem('cashbookTransactions') || '[]');
+      const res = await importBackupData({
+        products: Array.isArray(legacyProds) ? legacyProds : [],
+        transactions: Array.isArray(legacyTrans) ? legacyTrans : [],
+      });
+      if (res.ok) {
+        setEmailAlert({
+          type: 'success',
+          message: `Data lokal browser (${legacyProds.length} barang, ${legacyTrans.length} transaksi) berhasil disinkronkan ke database permanen!`,
+        });
+      } else {
+        setEmailAlert({ type: 'error', message: res.error || 'Gagal migrasi data lokal.' });
+      }
+    } catch (err: any) {
+      setEmailAlert({ type: 'error', message: err?.message || 'Gagal membaca data lokal.' });
+    } finally {
+      setBackupBusy(false);
+      setTimeout(() => setEmailAlert(null), 6000);
+    }
   };
 
   const [sendingEmail, setSendingEmail] = useState(false);
@@ -221,7 +314,7 @@ export default function LaporanPage() {
         </div>
       </div>
 
-      {/* Alert Status Pengiriman Email */}
+      {/* Alert Status Pengiriman Email / Backup */}
       {emailAlert && (
         <div
           className={`p-4 rounded-2xl border text-xs sm:text-sm font-semibold flex items-center gap-3 transition-all ${
@@ -238,6 +331,57 @@ export default function LaporanPage() {
           <span>{emailAlert.message}</span>
         </div>
       )}
+
+      {/* Panel Backup & Pemulihan Data (JSON) */}
+      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="p-2.5 bg-slate-100 text-slate-700 rounded-xl border border-slate-200">
+            <Database className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="font-bold text-slate-800 text-sm">Backup &amp; Pemulihan Data Lengkap (JSON)</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Unduh cadangan seluruh produk ({products.length}) &amp; transaksi ({transactions.length}), atau pulihkan dari file backup JSON.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {hasLegacyLocal && (
+            <button
+              onClick={handleMigrateLegacyLocal}
+              disabled={backupBusy}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-sm transition-all"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Pulihkan Data Lokal Browser</span>
+            </button>
+          )}
+          <button
+            onClick={handleDownloadJsonBackup}
+            disabled={backupBusy}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-sm transition-all"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Unduh Backup JSON</span>
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json,.json"
+            onChange={handleImportJsonBackup}
+            className="hidden"
+          />
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            disabled={backupBusy}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-bold text-xs rounded-xl shadow-sm transition-all"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>{backupBusy ? 'Memproses...' : 'Impor Backup JSON'}</span>
+          </button>
+        </div>
+      </div>
 
       {/* Financial Summary Cards untuk Periode Terpilih */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

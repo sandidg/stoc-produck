@@ -2,8 +2,8 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { Store, Mail, Lock, ArrowRight, Eye, EyeOff } from 'lucide-react';
-import { createClient } from '@/lib/supabase/client';
+import { Store, Mail, Lock, ArrowRight, Eye, EyeOff, AlertTriangle } from 'lucide-react';
+import { createClient, isSupabaseConfigured } from '@/lib/supabase/client';
 
 export default function LoginPage() {
   const [email, setEmail] = useState('');
@@ -12,127 +12,92 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const supabase = createClient();
-
-  const setSessionCookie = () => {
-    if (typeof document !== 'undefined') {
-      document.cookie = 'demo_session=true; path=/; max-age=86400; SameSite=Lax';
-    }
-  };
+  const configured = isSupabaseConfigured();
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setErrorMsg(null);
 
-    const cleanEmail = email.toLowerCase().trim();
-
-    // 1. Coba verifikasi dengan Supabase Auth jika terkonfigurasi & server online
-    try {
-      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-      const isSupabaseConfigured = supabaseUrl && !supabaseUrl.includes('your-supabase-url');
-
-      if (isSupabaseConfigured) {
-        // Buat timeout 3 detik agar fetch Supabase yang error/DNS dead tidak menggantung browser
-        const authPromise = supabase.auth.signInWithPassword({
-          email: cleanEmail,
-          password,
-        });
-
-        const timeoutPromise = new Promise<any>((resolve) =>
-          setTimeout(() => resolve({ data: null, error: { message: 'Network timeout' } }), 3000)
-        );
-
-        const res = await Promise.race([authPromise, timeoutPromise]);
-
-        if (res?.data?.user) {
-          const profileData = {
-            fullName: res.data.user.user_metadata?.full_name || cleanEmail.split('@')[0],
-            storeName: res.data.user.user_metadata?.store_name || 'Toko Utama',
-            email: cleanEmail,
-          };
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('userProfile', JSON.stringify(profileData));
-          }
-
-          // Pastikan terdaftar di profiles Supabase
-          try {
-            await supabase.from('profiles').upsert({
-              id: cleanEmail,
-              email: cleanEmail,
-              full_name: profileData.fullName,
-              store_name: profileData.storeName,
-              updated_at: new Date().toISOString(),
-            });
-          } catch (e) {}
-
-          setSessionCookie();
-          window.location.href = '/dashboard';
-          return;
-        }
-      }
-    } catch (err) {
-      console.warn('Supabase auth error caught, falling back to local session:', err);
-    }
-
-    // 2. Verifikasi Akun Terdaftar di LocalStorage
-    if (typeof window !== 'undefined') {
-      const raw = localStorage.getItem('registeredUsers');
-      const list: any[] = raw ? JSON.parse(raw) : [];
-
-      const userMatch = list.find((u) => u.email.toLowerCase() === cleanEmail);
-
-      if (userMatch) {
-        if (userMatch.password && userMatch.password !== password) {
-          setErrorMsg('Kata sandi (password) salah. Periksa kembali password Anda.');
-          setLoading(false);
-          return;
-        }
-
-        // Akun valid! Simpan profil aktif & masuk dashboard
-        localStorage.setItem('userProfile', JSON.stringify({
-          fullName: userMatch.fullName || 'Nabila',
-          storeName: userMatch.storeName || 'Nabila Collection',
-          email: userMatch.email,
-        }));
-
-        setSessionCookie();
-        window.location.href = '/dashboard';
-        return;
-      }
-    }
-
-    // 3. Fallback Mandiri (Jika Supabase offline / DNS paused & belum terdaftar di LocalStorage browser ini)
-    if (typeof window !== 'undefined') {
-      const rawName = cleanEmail.split('@')[0] || 'Pemilik Toko';
-      const formattedName = rawName.charAt(0).toUpperCase() + rawName.slice(1);
-      const newProfile = {
-        fullName: formattedName,
-        storeName: `Toko ${formattedName}`,
-        email: cleanEmail,
-      };
-
-      // Daftarkan otomatis ke registeredUsers lokal
-      const raw = localStorage.getItem('registeredUsers');
-      const list: any[] = raw ? JSON.parse(raw) : [];
-      list.push({ ...newProfile, password });
-      localStorage.setItem('registeredUsers', JSON.stringify(list));
-
-      // Simpan userProfile aktif
-      localStorage.setItem('userProfile', JSON.stringify(newProfile));
-
-      setSessionCookie();
-      window.location.href = '/dashboard';
+    if (!configured) {
+      setErrorMsg(
+        'Database Supabase belum dikonfigurasi di Environment Variables (NEXT_PUBLIC_SUPABASE_URL & NEXT_PUBLIC_SUPABASE_ANON_KEY). Silakan atur di Vercel / .env.local agar data tersimpan permanen.'
+      );
+      setLoading(false);
       return;
     }
 
-    setErrorMsg('Gagal masuk. Silakan coba lagi.');
-    setLoading(false);
+    const cleanEmail = email.toLowerCase().trim();
+
+    try {
+      const authPromise = supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password,
+      });
+
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('NETWORK_TIMEOUT')), 10000)
+      );
+
+      const { data, error } = await Promise.race([authPromise, timeoutPromise]);
+
+      if (error) {
+        if (error.message.toLowerCase().includes('invalid login credentials')) {
+          setErrorMsg('Email atau kata sandi salah.');
+        } else if (error.message.toLowerCase().includes('email not confirmed')) {
+          setErrorMsg('Email belum dikonfirmasi. Silakan cek kotak masuk / spam email Anda.');
+        } else {
+          setErrorMsg(error.message);
+        }
+        setLoading(false);
+        return;
+      }
+
+      if (!data?.user) {
+        setErrorMsg('Gagal mendapatkan sesi pengguna. Silakan coba lagi.');
+        setLoading(false);
+        return;
+      }
+
+      const profileData = {
+        fullName: data.user.user_metadata?.full_name || cleanEmail.split('@')[0],
+        storeName: data.user.user_metadata?.store_name || 'Toko Utama',
+        email: cleanEmail,
+      };
+
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('userProfile', JSON.stringify(profileData));
+      }
+
+      // Pastikan profil tersimpan di tabel profiles Supabase menggunakan UUID user
+      const { error: profileErr } = await supabase.from('profiles').upsert({
+        id: data.user.id,
+        email: cleanEmail,
+        full_name: profileData.fullName,
+        store_name: profileData.storeName,
+        updated_at: new Date().toISOString(),
+      });
+
+      if (profileErr) {
+        console.warn('Gagal memperbarui tabel profiles:', profileErr.message);
+      }
+
+      window.location.href = '/dashboard';
+    } catch (err: any) {
+      if (err?.message === 'NETWORK_TIMEOUT' || err?.message?.includes('Failed to fetch')) {
+        setErrorMsg(
+          'Tidak dapat terhubung ke server database Supabase (timeout / project nonaktif atau di-pause). Periksa dashboard Supabase dan Environment Variables Anda.'
+        );
+      } else {
+        setErrorMsg(err?.message || 'Terjadi kesalahan saat masuk. Silakan coba lagi.');
+      }
+      setLoading(false);
+    }
   };
 
   return (
     <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6">
-        {/* Brand Header */}
         <div className="text-center space-y-2">
           <div className="inline-flex p-3 bg-brand-600 text-white rounded-2xl shadow-lg shadow-brand-500/30">
             <Store className="w-8 h-8" />
@@ -140,6 +105,17 @@ export default function LoginPage() {
           <h1 className="text-2xl font-black text-slate-900 tracking-tight">Kas & Inventaris Toko</h1>
           <p className="text-xs text-slate-500">Masuk untuk mengelola keuangan & stok barang Anda</p>
         </div>
+
+        {!configured && (
+          <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-xl flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+            <span>
+              Koneksi database Supabase belum dikonfigurasi. Tambahkan{' '}
+              <code className="font-mono font-bold">NEXT_PUBLIC_SUPABASE_URL</code> dan{' '}
+              <code className="font-mono font-bold">NEXT_PUBLIC_SUPABASE_ANON_KEY</code> di Vercel Environment Variables.
+            </span>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl">
@@ -189,7 +165,7 @@ export default function LoginPage() {
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-3.5 bg-brand-600 hover:bg-brand-700 active:bg-brand-800 text-white font-bold text-xs rounded-xl shadow-lg shadow-brand-600/30 transition-all flex items-center justify-center gap-2"
+            className="w-full py-3.5 bg-brand-600 hover:bg-brand-700 active:bg-brand-800 disabled:opacity-60 text-white font-bold text-xs rounded-xl shadow-lg shadow-brand-600/30 transition-all flex items-center justify-center gap-2"
           >
             {loading ? 'Memproses...' : 'Masuk ke Dashboard'}
             <ArrowRight className="w-4 h-4" />

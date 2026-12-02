@@ -2,8 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useStoreData } from '@/lib/use-store-data';
-import { localDate } from '@/lib/utils/store-summary';
-import { PackagePlus, ArrowUpRight, ArrowDownLeft, Search, AlertCircle, Plus, Check, Trash2 } from 'lucide-react';
+import { ArrowUpRight, ArrowDownLeft, Search, AlertCircle, Plus, Check, Trash2 } from 'lucide-react';
 import { formatRupiah } from '@/lib/utils/currency';
 import { Product } from '@/types';
 import { ConfirmModal } from '@/components/ui/confirm-modal';
@@ -11,11 +10,19 @@ import { ConfirmModal } from '@/components/ui/confirm-modal';
 
 
 export default function InventarisPage() {
-  const { products, transactions, saveProducts, saveTransactions, ready } = useStoreData();
+  const {
+    products,
+    ready,
+    userId,
+    addProduct,
+    deleteProduct,
+    recordStockMovement,
+  } = useStoreData();
 
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState<'master' | 'masuk' | 'keluar'>('master');
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   // Modal konfirmasi hapus state
   const [deleteProductTarget, setDeleteProductTarget] = useState<{ id: string; name: string } | null>(null);
@@ -41,84 +48,96 @@ export default function InventarisPage() {
   const [newMinStock, setNewMinStock] = useState<number | ''>(5);
   const [newUnit, setNewUnit] = useState('pcs');
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
+  const showToast = (message: string, type: 'success' | 'error' = 'success') => {
+    setToast({ type, message });
+    setTimeout(() => setToast(null), 4000);
   };
 
-
-
-  const confirmDeleteProduct = () => {
-    if (!deleteProductTarget) return;
-    const updated = products.filter((p) => p.id !== deleteProductTarget.id);
-    saveProducts(updated);
-    showToast(`Barang "${deleteProductTarget.name}" berhasil dihapus!`);
+  const confirmDeleteProduct = async () => {
+    if (!deleteProductTarget || submitting) return;
+    const target = deleteProductTarget;
+    setSubmitting(true);
+    const res = await deleteProduct(target.id);
+    setSubmitting(false);
     setDeleteProductTarget(null);
+
+    if (res.ok) {
+      showToast(`Barang "${target.name}" berhasil dihapus dari database!`, 'success');
+    } else {
+      showToast(res.error || 'Gagal menghapus barang dari database.', 'error');
+    }
   };
 
-  const handleAddProduct = (e: React.FormEvent) => {
+  const handleAddProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName) return;
+    if (!newName.trim() || submitting) return;
 
+    setSubmitting(true);
     const newProd: Product = {
-      id: Date.now().toString(),
-      user_id: 'u1',
-      sku: `BRG-00${products.length + 1}`,
-      name: newName,
-      category: newCategory,
+      id: crypto.randomUUID(),
+      user_id: userId || '',
+      sku: `BRG-${String(products.length + 1).padStart(3, '0')}`,
+      name: newName.trim(),
+      category: newCategory.trim() || 'Umum',
       buy_price: Number(newBuyPrice) || 0,
       sell_price: Number(newSellPrice) || 0,
       stock: Number(newStock) || 0,
       min_stock: Number(newMinStock) || 0,
-      unit: newUnit || 'pcs',
+      unit: newUnit.trim() || 'pcs',
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
 
-    const updated = [newProd, ...products];
-    saveProducts(updated);
-    setNewName('');
-    setNewBuyPrice('');
-    setNewSellPrice('');
-    setNewStock('');
-    showToast('Barang baru berhasil ditambahkan!');
+    const res = await addProduct(newProd);
+    setSubmitting(false);
+
+    if (res.ok) {
+      setNewName('');
+      setNewBuyPrice('');
+      setNewSellPrice('');
+      setNewStock('');
+      showToast('Barang baru berhasil disimpan ke database!', 'success');
+    } else {
+      showToast(res.error || 'Gagal menyimpan barang ke database.', 'error');
+    }
   };
 
-  const handleStockMovement = (type: 'in' | 'out') => {
+  const handleStockMovement = async (type: 'in' | 'out') => {
     const prod = products.find((p) => p.id === selectedProductId);
-    if (!prod || !ready || !Number.isFinite(movementQty) || movementQty <= 0 || !Number.isFinite(movementUnitPrice) || movementUnitPrice < 0) return;
-
-    if (type === 'out' && prod.stock < movementQty) {
-      alert(`Stok tidak mencukupi! Sisa stok: ${prod.stock}`);
+    if (
+      !prod ||
+      !ready ||
+      submitting ||
+      !Number.isFinite(movementQty) ||
+      movementQty <= 0 ||
+      !Number.isFinite(movementUnitPrice) ||
+      movementUnitPrice < 0
+    ) {
       return;
     }
 
-    const updatedProducts = products.map((p) => {
-      if (p.id === selectedProductId) {
-        const newStockVal = type === 'in' ? p.stock + movementQty : p.stock - movementQty;
-        return { ...p, stock: newStockVal };
-      }
-      return p;
+    if (type === 'out' && prod.stock < movementQty) {
+      showToast(`Stok tidak mencukupi! Sisa stok: ${prod.stock} ${prod.unit}`, 'error');
+      return;
+    }
+
+    setSubmitting(true);
+    const res = await recordStockMovement({
+      product: prod,
+      type,
+      qty: movementQty,
+      unitPrice: movementUnitPrice,
+      notes: movementNotes,
     });
+    setSubmitting(false);
 
-    const itemDetail = `${prod.name} (${movementQty} ${prod.unit})`;
-    const cleanNotes = (movementNotes || '').trim();
-    const finalDescription = cleanNotes ? `${itemDetail} • ${cleanNotes}` : itemDetail;
-
-    saveTransactions([{
-      id: crypto.randomUUID(),
-      user_id: prod.user_id,
-      type: type === 'in' ? 'pengeluaran' : 'pemasukan',
-      category: type === 'in' ? 'Pembelian Stok Barang' : 'Penjualan Barang',
-      amount: movementQty * movementUnitPrice,
-      description: finalDescription,
-      date: localDate(),
-      source: type === 'in' ? 'restock_inventory' : 'sale_inventory',
-      created_at: new Date().toISOString(),
-    }, ...transactions]);
-    saveProducts(updatedProducts);
-    const actionText = type === 'in' ? 'Barang Masuk (Restock)' : 'Barang Keluar (Penjualan)';
-    showToast(`${actionText} berhasil dicatat! Total: ${formatRupiah(movementQty * movementUnitPrice)}`);
+    if (res.ok) {
+      const actionText = type === 'in' ? 'Barang Masuk (Restock)' : 'Barang Keluar (Penjualan)';
+      setMovementNotes('');
+      showToast(`${actionText} tersimpan ke database! Total: ${formatRupiah(movementQty * movementUnitPrice)}`, 'success');
+    } else {
+      showToast(res.error || 'Gagal mencatat mutasi stok ke database.', 'error');
+    }
   };
 
   const filteredProducts = products.filter(
@@ -169,10 +188,20 @@ export default function InventarisPage() {
       </div>
 
       {/* Toast Feedback Notification */}
-      {toastMessage && (
-        <div className="bg-slate-900 text-white px-4 py-3 rounded-xl shadow-lg flex items-center gap-2 text-sm">
-          <Check className="w-4 h-4 text-emerald-400" />
-          <span>{toastMessage}</span>
+      {toast && (
+        <div
+          className={`px-4 py-3 rounded-xl shadow-lg flex items-center gap-2 text-sm ${
+            toast.type === 'error'
+              ? 'bg-rose-600 text-white'
+              : 'bg-slate-900 text-white'
+          }`}
+        >
+          {toast.type === 'error' ? (
+            <AlertCircle className="w-4 h-4 text-rose-200 shrink-0" />
+          ) : (
+            <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+          )}
+          <span>{toast.message}</span>
         </div>
       )}
 
@@ -266,9 +295,10 @@ export default function InventarisPage() {
                 </div>
                 <button
                   type="submit"
-                  className="w-full py-2.5 bg-brand-600 hover:bg-brand-700 text-white font-semibold text-xs rounded-xl transition-all shadow-sm mt-2"
+                  disabled={submitting}
+                  className="w-full py-2.5 bg-brand-600 hover:bg-brand-700 disabled:opacity-60 text-white font-semibold text-xs rounded-xl transition-all shadow-sm mt-2"
                 >
-                  Simpan Barang
+                  {submitting ? 'Menyimpan...' : 'Simpan Barang'}
                 </button>
               </form>
             </div>
@@ -432,11 +462,16 @@ export default function InventarisPage() {
 
             <button
               onClick={() => handleStockMovement(activeTab === 'masuk' ? 'in' : 'out')}
-              className={`w-full py-3 text-white font-bold text-xs rounded-xl shadow-md transition-all ${
+              disabled={submitting || !selectedProductId}
+              className={`w-full py-3 text-white font-bold text-xs rounded-xl shadow-md transition-all disabled:opacity-60 ${
                 activeTab === 'masuk' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'
               }`}
             >
-              {activeTab === 'masuk' ? 'Proses Restock Barang' : 'Proses Penjualan Barang'}
+              {submitting
+                ? 'Menyimpan ke Database...'
+                : activeTab === 'masuk'
+                ? 'Proses Restock Barang'
+                : 'Proses Penjualan Barang'}
             </button>
           </div>
         </div>

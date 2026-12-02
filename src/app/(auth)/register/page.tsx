@@ -2,9 +2,8 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { Store, Mail, Lock, User, ArrowRight, CheckCircle, Eye, EyeOff } from 'lucide-react';
-import { createClient } from '@/lib/supabase/client';
+import { Store, Mail, Lock, User, ArrowRight, CheckCircle, Eye, EyeOff, AlertTriangle } from 'lucide-react';
+import { createClient, isSupabaseConfigured } from '@/lib/supabase/client';
 
 export default function RegisterPage() {
   const [fullName, setFullName] = useState('');
@@ -15,8 +14,8 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const router = useRouter();
   const supabase = createClient();
+  const configured = isSupabaseConfigured();
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -24,100 +23,86 @@ export default function RegisterPage() {
     setErrorMsg(null);
     setSuccessMsg(null);
 
+    if (!configured) {
+      setErrorMsg(
+        'Database Supabase belum dikonfigurasi di Environment Variables. Silakan atur NEXT_PUBLIC_SUPABASE_URL dan NEXT_PUBLIC_SUPABASE_ANON_KEY terlebih dahulu.'
+      );
+      setLoading(false);
+      return;
+    }
+
     const cleanEmail = email.toLowerCase().trim();
 
-    const saveToLocalStorage = () => {
-      if (typeof window !== 'undefined') {
-        const raw = localStorage.getItem('registeredUsers');
-        const list: any[] = raw ? JSON.parse(raw) : [];
+    try {
+      const authPromise = supabase.auth.signUp({
+        email: cleanEmail,
+        password,
+        options: {
+          data: {
+            full_name: fullName.trim() || 'Pemilik Toko',
+            store_name: storeName.trim() || 'Toko Utama',
+          },
+        },
+      });
 
-        const existingIdx = list.findIndex((u) => u.email === cleanEmail);
-        const newAccount = {
-          fullName: fullName || 'Nabila',
-          storeName: storeName || 'Nabila Collection',
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('NETWORK_TIMEOUT')), 10000)
+      );
+
+      const { data, error } = await Promise.race([authPromise, timeoutPromise]);
+
+      if (error) {
+        setErrorMsg(error.message);
+        setLoading(false);
+        return;
+      }
+
+      if (data?.user && data?.session) {
+        const profileData = {
+          fullName: fullName.trim() || 'Pemilik Toko',
+          storeName: storeName.trim() || 'Toko Utama',
           email: cleanEmail,
-          password: password,
         };
 
-        if (existingIdx >= 0) {
-          list[existingIdx] = newAccount;
-        } else {
-          list.push(newAccount);
-        }
-
-        localStorage.setItem('registeredUsers', JSON.stringify(list));
-        localStorage.setItem('userProfile', JSON.stringify({
-          fullName: newAccount.fullName,
-          storeName: newAccount.storeName,
+        await supabase.from('profiles').upsert({
+          id: data.user.id,
           email: cleanEmail,
-        }));
-      }
-    };
-
-    const setSessionCookie = () => {
-      if (typeof document !== 'undefined') {
-        document.cookie = 'demo_session=true; path=/; max-age=86400; SameSite=Lax';
-      }
-    };
-
-    try {
-      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-      const isSupabaseConfigured = supabaseUrl && !supabaseUrl.includes('your-supabase-url');
-
-      if (isSupabaseConfigured) {
-        const { error } = await supabase.auth.signUp({
-          email: cleanEmail,
-          password,
-          options: {
-            data: {
-              full_name: fullName,
-              store_name: storeName,
-            },
-          },
+          full_name: profileData.fullName,
+          store_name: profileData.storeName,
+          updated_at: new Date().toISOString(),
         });
 
-        if (error) {
-          setErrorMsg(error.message);
-          setLoading(false);
-          return;
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('userProfile', JSON.stringify(profileData));
         }
 
-        // Simpan profil email ke tabel profiles di Supabase untuk daftar kirim email harian
-        try {
-          await supabase.from('profiles').upsert({
-            id: cleanEmail,
-            email: cleanEmail,
-            full_name: fullName || 'Pemilik Toko',
-            store_name: storeName || 'Toko Utama',
-            created_at: new Date().toISOString(),
-          });
-        } catch (e) {
-          console.warn('Gagal simpan ke profiles:', e);
-        }
+        setSuccessMsg('Akun berhasil dibuat! Mengalihkan ke dashboard...');
+        setTimeout(() => {
+          window.location.href = '/dashboard';
+        }, 800);
+        return;
       }
 
-      // Simpan ke local storage (Demo Mode / Fallback)
-      saveToLocalStorage();
-      setSessionCookie();
-      setSuccessMsg('Akun berhasil dibuat! Mengalihkan ke dashboard...');
-      setTimeout(() => {
-        window.location.href = '/dashboard';
-      }, 1000);
+      // Jika konfirmasi email aktif di Supabase (session belum terbentuk)
+      setSuccessMsg(
+        'Pendaftaran berhasil! Silakan cek kotak masuk atau folder spam email Anda untuk verifikasi sebelum masuk.'
+      );
+      setLoading(false);
     } catch (err: any) {
-      console.warn('Supabase auth fallback:', err);
-      saveToLocalStorage();
-      setSessionCookie();
-      setSuccessMsg('Akun berhasil dibuat! Mengalihkan ke dashboard...');
-      setTimeout(() => {
-        window.location.href = '/dashboard';
-      }, 1000);
+      if (err?.message === 'NETWORK_TIMEOUT' || err?.message?.includes('Failed to fetch')) {
+        setErrorMsg(
+          'Tidak dapat terhubung ke server Supabase. Pastikan project Supabase Anda aktif dan Environment Variables benar.'
+        );
+      } else {
+        setErrorMsg(err?.message || 'Gagal mendaftarkan akun. Silakan coba lagi.');
+      }
+      setLoading(false);
     }
   };
 
   return (
     <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white rounded-3xl p-6 sm:p-8 shadow-2xl space-y-5">
-        {/* Header */}
         <div className="text-center space-y-1.5">
           <div className="inline-flex p-3 bg-brand-600 text-white rounded-2xl shadow-lg shadow-brand-500/30">
             <Store className="w-7 h-7" />
@@ -125,6 +110,15 @@ export default function RegisterPage() {
           <h1 className="text-2xl font-black text-slate-900 tracking-tight">Daftar Akun Toko Baru</h1>
           <p className="text-xs text-slate-500">Buat akun untuk mulai mengelola keuangan & inventaris</p>
         </div>
+
+        {!configured && (
+          <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-xl flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+            <span>
+              Koneksi database Supabase belum dikonfigurasi. Lengkapi Environment Variables terlebih dahulu.
+            </span>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl">
@@ -134,7 +128,8 @@ export default function RegisterPage() {
 
         {successMsg && (
           <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs rounded-xl flex items-center gap-2">
-            <CheckCircle className="w-4 h-4" /> {successMsg}
+            <CheckCircle className="w-4 h-4 shrink-0" />
+            <span>{successMsg}</span>
           </div>
         )}
 
@@ -214,7 +209,7 @@ export default function RegisterPage() {
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-3 bg-brand-600 hover:bg-brand-700 active:bg-brand-800 text-white font-bold text-xs rounded-xl shadow-lg shadow-brand-600/30 transition-all flex items-center justify-center gap-2 mt-2"
+            className="w-full py-3 bg-brand-600 hover:bg-brand-700 active:bg-brand-800 disabled:opacity-60 text-white font-bold text-xs rounded-xl shadow-lg shadow-brand-600/30 transition-all flex items-center justify-center gap-2 mt-2"
           >
             {loading ? 'Mendaftarkan...' : 'Daftar Akun Baru'}
             <ArrowRight className="w-4 h-4" />

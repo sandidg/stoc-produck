@@ -2,8 +2,8 @@
 
 import { useState } from 'react';
 import { useStoreData } from '@/lib/use-store-data';
-import { localDate, dailySummary, INITIAL_BALANCE } from '@/lib/utils/store-summary';
-import { Search, PlusCircle, ArrowUpCircle, ArrowDownCircle, Trash2 } from 'lucide-react';
+import { localDate, dailySummary } from '@/lib/utils/store-summary';
+import { Search, PlusCircle, ArrowUpCircle, ArrowDownCircle, Trash2, Check, AlertCircle } from 'lucide-react';
 import { formatRupiah } from '@/lib/utils/currency';
 import { formatDateIndonesian } from '@/lib/utils/date';
 import { ExportButtons } from '@/components/export/export-buttons';
@@ -15,12 +15,14 @@ import { parseTransactionDetails } from '@/lib/utils/transaction-helper';
 
 
 export default function BukuKasPage() {
-  const { products, transactions, saveProducts, saveTransactions, ready } = useStoreData();
+  const { products, transactions, ready, userId, storeName, addTransaction, deleteTransaction } = useStoreData();
 
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'pemasukan' | 'pengeluaran'>('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Modal konfirmasi hapus state
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
@@ -35,18 +37,29 @@ export default function BukuKasPage() {
   const [newDescription, setNewDescription] = useState('');
   const [newDate, setNewDate] = useState(localDate());
 
-
-
-  const confirmDeleteTransaction = () => {
-    if (!deleteTargetId) return;
-    const updated = transactions.filter((t) => t.id !== deleteTargetId);
-    saveTransactions(updated);
-    setDeleteTargetId(null);
+  const showToast = (message: string, type: 'success' | 'error' = 'success') => {
+    setToast({ type, message });
+    setTimeout(() => setToast(null), 4000);
   };
 
-  const handleAddTransaction = (e: React.FormEvent) => {
+  const confirmDeleteTransaction = async () => {
+    if (!deleteTargetId || submitting) return;
+    const idToDelete = deleteTargetId;
+    setSubmitting(true);
+    const res = await deleteTransaction(idToDelete);
+    setSubmitting(false);
+    setDeleteTargetId(null);
+
+    if (res.ok) {
+      showToast('Transaksi berhasil dihapus dari database.', 'success');
+    } else {
+      showToast(res.error || 'Gagal menghapus transaksi dari database.', 'error');
+    }
+  };
+
+  const handleAddTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newAmount <= 0) return;
+    if (newAmount <= 0 || submitting) return;
 
     let finalDesc = newDescription.trim();
     if (newProductName.trim()) {
@@ -54,11 +67,12 @@ export default function BukuKasPage() {
       finalDesc = finalDesc ? `${itemPart} • ${finalDesc}` : itemPart;
     }
 
+    setSubmitting(true);
     const newTrans: Transaction = {
-      id: `t_${Date.now()}`,
-      user_id: 'u1',
+      id: crypto.randomUUID(),
+      user_id: userId || '',
       type: newType,
-      category: newCategory,
+      category: newCategory.trim() || 'Umum',
       amount: Number(newAmount),
       description: finalDesc,
       date: newDate || localDate(),
@@ -66,13 +80,20 @@ export default function BukuKasPage() {
       created_at: new Date().toISOString(),
     };
 
-    saveTransactions([newTrans, ...transactions]);
-    setShowAddForm(false);
-    setNewAmount(0);
-    setNewProductName('');
-    setNewQty(1);
-    setNewDescription('');
-    setNewDate(localDate());
+    const res = await addTransaction(newTrans);
+    setSubmitting(false);
+
+    if (res.ok) {
+      setShowAddForm(false);
+      setNewAmount(0);
+      setNewProductName('');
+      setNewQty(1);
+      setNewDescription('');
+      setNewDate(localDate());
+      showToast('Transaksi berhasil disimpan ke database!', 'success');
+    } else {
+      showToast(res.error || 'Gagal menyimpan transaksi ke database.', 'error');
+    }
   };
 
   const filteredTransactions = transactions.filter((t) => {
@@ -127,10 +148,27 @@ export default function BukuKasPage() {
               totalExpense,
               closingBalance: liveSummary.openingBalance + totalIncome - totalExpense,
             }}
-            storeName="Toko Berkah Utama"
+            storeName={storeName}
           />
         </div>
       </div>
+
+      {toast && (
+        <div
+          className={`px-4 py-3 rounded-xl shadow-lg flex items-center gap-2 text-sm ${
+            toast.type === 'error'
+              ? 'bg-rose-600 text-white'
+              : 'bg-slate-900 text-white'
+          }`}
+        >
+          {toast.type === 'error' ? (
+            <AlertCircle className="w-4 h-4 text-rose-200 shrink-0" />
+          ) : (
+            <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+          )}
+          <span>{toast.message}</span>
+        </div>
+      )}
 
       {/* Form Card Tambah Transaksi */}
       {showAddForm && (
@@ -224,9 +262,10 @@ export default function BukuKasPage() {
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 bg-brand-600 text-white font-semibold text-xs rounded-xl hover:bg-brand-700 shadow-sm"
+                disabled={submitting}
+                className="px-5 py-2 bg-brand-600 text-white font-semibold text-xs rounded-xl hover:bg-brand-700 disabled:opacity-60 shadow-sm"
               >
-                Simpan Transaksi
+                {submitting ? 'Menyimpan...' : 'Simpan Transaksi'}
               </button>
             </div>
           </form>

@@ -1,9 +1,9 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Calendar, UserCircle, LogOut } from 'lucide-react';
+import { Calendar, LogOut } from 'lucide-react';
 import { formatDateIndonesian } from '@/lib/utils/date';
-import { createClient } from '@/lib/supabase/client';
+import { createClient, isSupabaseConfigured } from '@/lib/supabase/client';
 
 interface HeaderProps {
   storeName?: string;
@@ -14,26 +14,62 @@ export function Header({ storeName: defaultStoreName, userEmail: defaultUserEmai
   const today = formatDateIndonesian(new Date());
   const supabase = createClient();
 
-  const [displayName, setDisplayName] = useState('Nabila');
-  const [displayStore, setDisplayStore] = useState('Nabila Collection');
+  const [displayName, setDisplayName] = useState('Pemilik Toko');
+  const [displayStore, setDisplayStore] = useState('Toko Utama');
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('userProfile');
-      if (saved) {
-        try {
-          const parsed = JSON.parse(saved);
-          if (parsed.fullName) setDisplayName(parsed.fullName);
-          else if (parsed.email) setDisplayName(parsed.email);
-          
-          if (parsed.storeName) setDisplayStore(parsed.storeName);
-        } catch (e) {}
-      } else {
-        if (defaultUserEmail && defaultUserEmail !== 'user@example.com') setDisplayName(defaultUserEmail);
-        if (defaultStoreName && defaultStoreName !== 'Toko Berkah Utama') setDisplayStore(defaultStoreName);
+    const loadProfile = async () => {
+      if (typeof window !== 'undefined') {
+        const saved = localStorage.getItem('userProfile');
+        if (saved) {
+          try {
+            const parsed = JSON.parse(saved);
+            if (parsed.fullName) setDisplayName(parsed.fullName);
+            else if (parsed.email) setDisplayName(parsed.email);
+
+            if (parsed.storeName) setDisplayStore(parsed.storeName);
+          } catch {
+            // Abaikan JSON rusak
+          }
+        }
       }
-    }
-  }, [defaultStoreName, defaultUserEmail]);
+
+      if (isSupabaseConfigured()) {
+        try {
+          const { data } = await supabase.auth.getUser();
+          if (data?.user) {
+            const fullName =
+              data.user.user_metadata?.full_name ||
+              data.user.email?.split('@')[0] ||
+              defaultUserEmail ||
+              'Pemilik Toko';
+            const storeName =
+              data.user.user_metadata?.store_name ||
+              defaultStoreName ||
+              'Toko Utama';
+
+            setDisplayName(fullName);
+            setDisplayStore(storeName);
+
+            if (typeof window !== 'undefined') {
+              localStorage.setItem(
+                'userProfile',
+                JSON.stringify({
+                  fullName,
+                  storeName,
+                  email: data.user.email,
+                })
+              );
+            }
+          }
+        } catch {
+          // Gunakan nilai default/cache
+        }
+      }
+    };
+
+    loadProfile();
+  }, [defaultStoreName, defaultUserEmail, supabase]);
 
   const handleLogout = async () => {
     try {
@@ -64,9 +100,11 @@ export function Header({ storeName: defaultStoreName, userEmail: defaultUserEmai
       <div className="flex items-center gap-3">
         <div className="flex flex-col text-right">
           <span className="text-xs sm:text-sm font-bold text-slate-800 tracking-tight">{displayName}</span>
-          <span className="text-[10px] text-brand-600 font-medium bg-brand-50 px-2 py-0.5 rounded-full inline-block">Pemilik Toko</span>
+          <span className="text-[10px] text-brand-600 font-medium bg-brand-50 px-2 py-0.5 rounded-full inline-block">
+            Pemilik Toko
+          </span>
         </div>
-        
+
         <button
           onClick={handleLogout}
           title="Keluar dari Aplikasi"

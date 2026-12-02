@@ -9,6 +9,7 @@ interface SendReportEmailParams {
   summary: DailySummary;
   excelBuffer?: Buffer;
   pdfBuffer?: Buffer;
+  jsonBuffer?: Buffer;
 }
 
 export function getMailerTransporter() {
@@ -59,6 +60,7 @@ export async function sendDailyReportEmail({
   summary,
   excelBuffer,
   pdfBuffer,
+  jsonBuffer,
 }: SendReportEmailParams) {
   const transporter = getMailerTransporter();
 
@@ -85,6 +87,13 @@ export async function sendDailyReportEmail({
     attachments.push({
       filename: `Laporan_Harian_${safeDate}.pdf`,
       content: pdfBuffer,
+    });
+  }
+
+  if (jsonBuffer) {
+    attachments.push({
+      filename: `Backup_Lengkap_${safeDate}.json`,
+      content: jsonBuffer,
     });
   }
 

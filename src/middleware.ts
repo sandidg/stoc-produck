@@ -1,20 +1,32 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 
+function isConfigured(url?: string, key?: string): boolean {
+  return Boolean(
+    url &&
+    key &&
+    url.startsWith('http') &&
+    !url.includes('your-project') &&
+    !url.includes('your-supabase-url') &&
+    !key.includes('your-anon-key') &&
+    !key.includes('your-supabase-anon-key')
+  );
+}
+
 export async function middleware(request: NextRequest) {
   let supabaseResponse = NextResponse.next({
     request,
   });
 
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
 
   let user = null;
 
-  if (supabaseUrl && supabaseAnonKey && !supabaseUrl.includes('your-supabase-url')) {
+  if (isConfigured(supabaseUrl, supabaseAnonKey)) {
     const supabase = createServerClient(
-      supabaseUrl,
-      supabaseAnonKey,
+      supabaseUrl!,
+      supabaseAnonKey!,
       {
         cookies: {
           getAll() {
@@ -36,25 +48,25 @@ export async function middleware(request: NextRequest) {
     try {
       const userPromise = supabase.auth.getUser();
       const timeoutPromise = new Promise<any>((resolve) =>
-        setTimeout(() => resolve({ data: { user: null } }), 500)
+        setTimeout(() => resolve({ data: { user: null } }), 4000)
       );
       const res = await Promise.race([userPromise, timeoutPromise]);
       user = res?.data?.user || null;
-    } catch (err) {
+    } catch {
       user = null;
     }
   }
 
-  // Cek cookie session demo/lokal jika login via fallback
-  const hasDemoSession = request.cookies.get('demo_session')?.value === 'true';
+  const isAuthenticated = !!user;
 
-  const isAuthenticated = !!user || hasDemoSession;
-
-  const isAuthPage = request.nextUrl.pathname.startsWith('/login') || request.nextUrl.pathname.startsWith('/register');
-  const isDashboardPage = request.nextUrl.pathname.startsWith('/dashboard') || 
-                          request.nextUrl.pathname.startsWith('/inventaris') || 
-                          request.nextUrl.pathname.startsWith('/buku-kas') || 
-                          request.nextUrl.pathname.startsWith('/laporan');
+  const isAuthPage =
+    request.nextUrl.pathname.startsWith('/login') ||
+    request.nextUrl.pathname.startsWith('/register');
+  const isDashboardPage =
+    request.nextUrl.pathname.startsWith('/dashboard') ||
+    request.nextUrl.pathname.startsWith('/inventaris') ||
+    request.nextUrl.pathname.startsWith('/buku-kas') ||
+    request.nextUrl.pathname.startsWith('/laporan');
 
   if (!isAuthenticated && isDashboardPage) {
     const url = request.nextUrl.clone();
@@ -74,4 +86,3 @@ export async function middleware(request: NextRequest) {
 export const config = {
   matcher: ['/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)'],
 };
-

@@ -1,0 +1,34 @@
+name: Backup Database Harian
+
+on:
+  schedule:
+    # Jalan otomatis setiap hari pukul 15:00 UTC (22:00 WIB)
+    - cron: '0 15 * * *'
+  workflow_dispatch:
+
+jobs:
+  backup-postgres:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Dump Supabase PostgreSQL database
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "Secret SUPABASE_DB_URL belum disetel di GitHub Repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          mkdir -p backups
+          FILENAME="backups/keuangan_backup_$(date -u +%Y-%m-%d_%H-%M-%S).sql.gz"
+          pg_dump "$SUPABASE_DB_URL" --no-owner --no-acl | gzip > "$FILENAME"
+          ls -lh "$FILENAME"
+
+      - name: Upload Backup Artifact (Disimpan 90 Hari)
+        uses: actions/upload-artifact@v4
+        with:
+          name: database-backup-${{ github.run_number }}
+          path: backups/*.sql.gz
+          retention-days: 90
