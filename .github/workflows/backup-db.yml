@@ -1,9 +1,6 @@
-name: Backup Database Harian
+name: Backup Database Manual (PostgreSQL)
 
 on:
-  schedule:
-    # Jalan otomatis setiap hari pukul 15:00 UTC (22:00 WIB)
-    - cron: '0 15 * * *'
   workflow_dispatch:
 
 jobs:
